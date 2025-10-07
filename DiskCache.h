@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <mutex>
 #include <memory>
+#include <atomic>
 
 namespace fs = std::filesystem;
 
@@ -21,6 +22,7 @@ private:
     size_t maxSizeBytes_;
     mutable std::mutex mutex_;  // mutable so it can be locked in const methods
     std::shared_ptr<ILogger> logger_;
+    std::atomic<bool> isShuttingDown_{false};
 
     fs::path getTilePath(const TileCoord& coord) const {
         return cacheDir_ / std::to_string(coord.z) /
@@ -59,7 +61,7 @@ private:
         }
         catch (const fs::filesystem_error& e)
         {
-            if (logger_)
+            if (logger_ && !isShuttingDown_)
             {
                 logger_->warning("Error calculating cache size: " + std::string(e.what()));
             }
@@ -115,7 +117,7 @@ private:
                 fs::remove(file.path);
                 currentSize -= file.size;
 
-                if (logger_)
+                if (logger_ && !isShuttingDown_)
                 {
                     logger_->debug("Evicted tile from disk cache: " + file.path.string());
                 }
@@ -135,11 +137,11 @@ public:
         , logger_(std::move(logger))
     {
         auto result = ensureDirectoryExists(cacheDir_);
-        if (result.isError() && logger_)
+        if (result.isError() && logger_ && !isShuttingDown_)
         {
             logger_->error("Failed to initialize disk cache: " + result.error().message);
         }
-        else if (logger_)
+        else if (logger_ && !isShuttingDown_)
         {
             size_t cacheSize = calculateCacheSize();
             int tileCount = static_cast<int>(size());
@@ -149,7 +151,15 @@ public:
         }
     }
 
+    ~DiskCache() {
+        isShuttingDown_ = true;
+    }
+
     Result<TileData> get(const TileCoord& coord) override {
+        if (isShuttingDown_) {
+            return Error(ErrorCode::ResourceNotFound, "Cache is shutting down");
+        }
+        
         std::lock_guard<std::mutex> lock(mutex_);
 
         fs::path tilePath = getTilePath(coord);
@@ -195,6 +205,10 @@ public:
     }
 
     Result<void> put(const TileCoord& coord, const TileData& data) override {
+        if (isShuttingDown_) {
+            return Error(ErrorCode::DiskIOError, "Cache is shutting down");
+        }
+        
         if (!data.isValid())
         {
             return Error(ErrorCode::InvalidParameter, "Invalid tile data");
@@ -230,7 +244,7 @@ public:
         // Evict old tiles if necessary
         evictOldestIfNecessary();
 
-        if (logger_)
+        if (logger_ && !isShuttingDown_)
         {
             logger_->debug("Saved tile to disk cache: z=" + std::to_string(coord.z) +
                            " x=" + std::to_string(coord.x) + " y=" + std::to_string(coord.y));
@@ -240,11 +254,19 @@ public:
     }
 
     bool contains(const TileCoord& coord) const override {
+        if (isShuttingDown_) {
+            return false;
+        }
+        
         std::lock_guard<std::mutex> lock(mutex_);
         return fs::exists(getTilePath(coord));
     }
 
     void remove(const TileCoord& coord) override {
+        if (isShuttingDown_) {
+            return;
+        }
+        
         std::lock_guard<std::mutex> lock(mutex_);
 
         fs::path tilePath = getTilePath(coord);
@@ -257,7 +279,7 @@ public:
         }
         catch (const fs::filesystem_error& e)
         {
-            if (logger_)
+            if (logger_ && !isShuttingDown_)
             {
                 logger_->warning("Failed to remove tile: " + std::string(e.what()));
             }
@@ -265,6 +287,10 @@ public:
     }
 
     void clear() override {
+        if (isShuttingDown_) {
+            return;
+        }
+        
         std::lock_guard<std::mutex> lock(mutex_);
 
         try
@@ -274,7 +300,7 @@ public:
                 fs::remove_all(cacheDir_);
                 fs::create_directories(cacheDir_);
 
-                if (logger_)
+                if (logger_ && !isShuttingDown_)
                 {
                     logger_->info("Disk cache cleared");
                 }
@@ -282,7 +308,7 @@ public:
         }
         catch (const fs::filesystem_error& e)
         {
-            if (logger_)
+            if (logger_ && !isShuttingDown_)
             {
                 logger_->error("Failed to clear cache: " + std::string(e.what()));
             }
@@ -290,6 +316,10 @@ public:
     }
 
     size_t size() const override {
+        if (isShuttingDown_) {
+            return 0;
+        }
+        
         std::lock_guard<std::mutex> lock(mutex_);
 
         size_t count = 0;
@@ -311,6 +341,10 @@ public:
     }
 
     size_t sizeInBytes() const override {
+        if (isShuttingDown_) {
+            return 0;
+        }
+        
         std::lock_guard<std::mutex> lock(mutex_);
         return calculateCacheSize();
     }

@@ -57,6 +57,8 @@ private:
     // Track pending async requests to avoid duplicates
     std::unordered_map<TileCoord, std::vector<TileCallback>> pendingRequests_;
     mutable std::mutex pendingMutex_;  // mutable so it can be locked in const methods
+    
+    std::atomic<bool> isShuttingDown_{false};
 
     void recordHit(CacheLayer layer) {
         switch (layer)
@@ -89,14 +91,22 @@ public:
         , diskCache_(std::move(diskCache))
         , logger_(std::move(logger))
     {
-        if (logger_)
+        if (logger_ && !isShuttingDown_)
         {
             logger_->info("TileManager initialized with multi-level caching");
         }
     }
 
+    ~TileManager() {
+        isShuttingDown_ = true;
+    }
+
     // Synchronous loading with cache hierarchy
     Result<TileData> getTile(const TileCoord& coord) {
+        if (isShuttingDown_) {
+            return Error(ErrorCode::ResourceNotFound, "TileManager is shutting down");
+        }
+        
         // Level 1: Memory cache
         if (memoryCache_)
         {
@@ -104,7 +114,7 @@ public:
             if (result.isOk())
             {
                 recordHit(CacheLayer::Memory);
-                if (logger_)
+                if (logger_ && !isShuttingDown_)
                 {
                     logger_->debug("Memory cache hit for tile z=" +
                                    std::to_string(coord.z) + " x=" +
@@ -129,7 +139,7 @@ public:
                     memoryCache_->put(coord, result.value());
                 }
 
-                if (logger_)
+                if (logger_ && !isShuttingDown_)
                 {
                     logger_->debug("Disk cache hit for tile z=" +
                                    std::to_string(coord.z) + " x=" +
@@ -142,7 +152,7 @@ public:
         }
 
         // Level 3: Network
-        if (logger_)
+        if (logger_ && !isShuttingDown_)
         {
             logger_->debug("Cache miss, loading from network: z=" +
                            std::to_string(coord.z) + " x=" +
@@ -162,7 +172,7 @@ public:
             if (diskCache_)
             {
                 auto cacheResult = diskCache_->put(coord, tile);
-                if (cacheResult.isError() && logger_)
+                if (cacheResult.isError() && logger_ && !isShuttingDown_)
                 {
                     logger_->warning("Failed to cache tile to disk: " +
                                      cacheResult.error().message);
@@ -172,7 +182,7 @@ public:
             if (memoryCache_)
             {
                 auto cacheResult = memoryCache_->put(coord, tile);
-                if (cacheResult.isError() && logger_)
+                if (cacheResult.isError() && logger_ && !isShuttingDown_)
                 {
                     logger_->warning("Failed to cache tile to memory: " +
                                      cacheResult.error().message);
@@ -182,7 +192,7 @@ public:
         else
         {
             recordFailure();
-            if (logger_)
+            if (logger_ && !isShuttingDown_)
             {
                 logger_->error("Failed to load tile: " + result.error().message);
             }
@@ -193,6 +203,10 @@ public:
 
     // Asynchronous loading
     void getTileAsync(const TileCoord& coord, TileCallback callback) {
+        if (isShuttingDown_) {
+            return;
+        }
+        
         // Check if already pending
         {
             std::lock_guard<std::mutex> lock(pendingMutex_);
@@ -201,7 +215,7 @@ public:
             {
                 // Add callback to existing request
                 it->second.push_back(std::move(callback));
-                if (logger_)
+                if (logger_ && !isShuttingDown_)
                 {
                     logger_->debug("Joined existing request for tile z=" +
                                    std::to_string(coord.z));
@@ -239,6 +253,8 @@ public:
         // Load from network asynchronously
         networkProvider_->loadTileAsync(coord,
                                         [this, coord](const TileCoord& c, Result<TileData> result) {
+            if (isShuttingDown_) return;
+            
             if (result.isOk())
             {
                 recordHit(CacheLayer::Network);
@@ -266,6 +282,8 @@ public:
 
     // Prefetch tiles (no callback, just populate cache)
     void prefetch(const std::vector<TileCoord>& coords) {
+        if (isShuttingDown_) return;
+        
         for (const auto& coord : coords)
         {
             getTileAsync(coord, nullptr);
@@ -274,10 +292,12 @@ public:
 
     // Cache management
     void clearMemoryCache() {
+        if (isShuttingDown_) return;
+        
         if (memoryCache_)
         {
             memoryCache_->clear();
-            if (logger_)
+            if (logger_ && !isShuttingDown_)
             {
                 logger_->info("Memory cache cleared");
             }
@@ -285,10 +305,12 @@ public:
     }
 
     void clearDiskCache() {
+        if (isShuttingDown_) return;
+        
         if (diskCache_)
         {
             diskCache_->clear();
-            if (logger_)
+            if (logger_ && !isShuttingDown_)
             {
                 logger_->info("Disk cache cleared");
             }
@@ -318,6 +340,8 @@ public:
     }
 
     void printStats() const {
+        if (isShuttingDown_) return;
+        
         TileStats stats = getStats();
 
         if (logger_)
@@ -345,6 +369,8 @@ public:
 
 private:
     void notifyCallbacks(const TileCoord& coord, Result<TileData> result) {
+        if (isShuttingDown_) return;
+        
         std::vector<TileCallback> callbacks;
         {
             std::lock_guard<std::mutex> lock(pendingMutex_);
@@ -358,7 +384,7 @@ private:
 
         for (auto& callback : callbacks)
         {
-            if (callback)
+            if (callback && !isShuttingDown_)
             {
                 callback(coord, result);
             }

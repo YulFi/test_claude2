@@ -6,6 +6,7 @@
 #include <list>
 #include <mutex>
 #include <memory>
+#include <atomic>
 
 namespace globe
 {
@@ -30,6 +31,7 @@ private:
     size_t currentSizeBytes_ = 0;
     mutable std::mutex mutex_;  // mutable so it can be locked in const methods
     std::shared_ptr<ILogger> logger_;
+    std::atomic<bool> isShuttingDown_{false};
 
     void evictLRU() {
         while (currentSizeBytes_ > maxSizeBytes_ && !entries_.empty())
@@ -39,7 +41,7 @@ private:
             map_.erase(oldest.coord);
             entries_.pop_back();
 
-            if (logger_)
+            if (logger_ && !isShuttingDown_)
             {
                 logger_->debug("Evicted tile from memory cache: z=" +
                                std::to_string(oldest.coord.z) + " x=" +
@@ -58,7 +60,15 @@ public:
         : maxSizeBytes_(maxSizeBytes), logger_(std::move(logger)) {
     }
 
+    ~MemoryCache() {
+        isShuttingDown_ = true;
+    }
+
     Result<TileData> get(const TileCoord& coord) override {
+        if (isShuttingDown_) {
+            return Error(ErrorCode::ResourceNotFound, "Cache is shutting down");
+        }
+        
         std::lock_guard<std::mutex> lock(mutex_);
 
         auto it = map_.find(coord);
@@ -72,6 +82,10 @@ public:
     }
 
     Result<void> put(const TileCoord& coord, const TileData& data) override {
+        if (isShuttingDown_) {
+            return Error(ErrorCode::DiskIOError, "Cache is shutting down");
+        }
+        
         if (!data.isValid())
         {
             return Error(ErrorCode::InvalidParameter, "Invalid tile data");
@@ -97,7 +111,7 @@ public:
         // Evict if necessary
         evictLRU();
 
-        if (logger_)
+        if (logger_ && !isShuttingDown_)
         {
             logger_->debug("Added tile to memory cache: z=" + std::to_string(coord.z) +
                            " x=" + std::to_string(coord.x) + " y=" + std::to_string(coord.y) +
@@ -108,11 +122,19 @@ public:
     }
 
     bool contains(const TileCoord& coord) const override {
+        if (isShuttingDown_) {
+            return false;
+        }
+        
         std::lock_guard<std::mutex> lock(mutex_);
         return map_.find(coord) != map_.end();
     }
 
     void remove(const TileCoord& coord) override {
+        if (isShuttingDown_) {
+            return;
+        }
+        
         std::lock_guard<std::mutex> lock(mutex_);
 
         auto it = map_.find(coord);
@@ -125,28 +147,44 @@ public:
     }
 
     void clear() override {
+        if (isShuttingDown_) {
+            return;
+        }
+        
         std::lock_guard<std::mutex> lock(mutex_);
         entries_.clear();
         map_.clear();
         currentSizeBytes_ = 0;
 
-        if (logger_)
+        if (logger_ && !isShuttingDown_)
         {
             logger_->info("Memory cache cleared");
         }
     }
 
     size_t size() const override {
+        if (isShuttingDown_) {
+            return 0;
+        }
+        
         std::lock_guard<std::mutex> lock(mutex_);
         return map_.size();
     }
 
     size_t sizeInBytes() const override {
+        if (isShuttingDown_) {
+            return 0;
+        }
+        
         std::lock_guard<std::mutex> lock(mutex_);
         return currentSizeBytes_;
     }
 
     void setMaxSize(size_t maxSizeBytes) {
+        if (isShuttingDown_) {
+            return;
+        }
+        
         std::lock_guard<std::mutex> lock(mutex_);
         maxSizeBytes_ = maxSizeBytes;
         evictLRU();

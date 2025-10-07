@@ -12,6 +12,10 @@
 #include <unordered_map>
 #include <memory>
 #include <vector>
+#include <atomic>
+#include <mutex>
+#include <thread>
+#include <chrono>
 
 namespace globe {
 
@@ -50,6 +54,10 @@ private:
     // Current state
     int currentZoom_ = 2;
     std::vector<TileCoord> pendingLoads_;
+    
+    // Thread safety for async callbacks
+    std::atomic<bool> isShuttingDown_{false};
+    mutable std::mutex textureMutex_;
     
     // Statistics
     RenderStats stats_;
@@ -135,6 +143,10 @@ private:
     }
     
     void uploadTexture(const TileCoord& coord, const TileData& tile) {
+        if (isShuttingDown_) {
+            return; // Don't upload during shutdown
+        }
+        
         GLTexture texture;
         
         GLenum format = tile.channels == 4 ? GL_RGBA : GL_RGB;
@@ -147,9 +159,14 @@ private:
         texture.setParameter(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         texture.generateMipmap();
         
-        textures_[coord] = std::move(texture);
+        {
+            std::lock_guard<std::mutex> lock(textureMutex_);
+            if (!isShuttingDown_) {  // Check again after acquiring lock
+                textures_[coord] = std::move(texture);
+            }
+        }
         
-        if (logger_) {
+        if (logger_ && !isShuttingDown_) {
             logger_->debug("Uploaded texture for tile z=" + std::to_string(coord.z) +
                          " x=" + std::to_string(coord.x) + " y=" + std::to_string(coord.y));
         }
@@ -175,6 +192,17 @@ public:
         
         if (logger_) {
             logger_->info("GlobeRenderer initialized");
+        }
+    }
+    
+    ~GlobeRenderer() {
+        isShuttingDown_ = true;
+        
+        // Wait a bit for pending callbacks to check the flag
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        
+        if (logger_) {
+            logger_->info("GlobeRenderer destroyed");
         }
     }
     
@@ -259,10 +287,13 @@ public:
             
             rendered++;
             
-            // Bind texture if available
-            auto texIt = textures_.find(coord);
-            if (texIt != textures_.end()) {
-                texIt->second.bind();
+            // Bind texture if available (thread-safe)
+            {
+                std::lock_guard<std::mutex> lock(textureMutex_);
+                auto texIt = textures_.find(coord);
+                if (texIt != textures_.end()) {
+                    texIt->second.bind();
+                }
             }
             
             // Draw
@@ -299,7 +330,12 @@ public:
     
     void clearMeshes() {
         patches_.clear();
-        textures_.clear();
+        
+        {
+            std::lock_guard<std::mutex> lock(textureMutex_);
+            textures_.clear();
+        }
+        
         if (logger_) {
             logger_->info("Cleared all meshes and textures");
         }

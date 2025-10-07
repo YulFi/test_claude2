@@ -209,7 +209,7 @@ private:
                 taskQueue_.pop();
             }
 
-            if (logger_)
+            if (logger_ && running_)
             {
                 logger_->debug("Downloading tile: z=" + std::to_string(task.coord.z) +
                                " x=" + std::to_string(task.coord.x) +
@@ -221,7 +221,7 @@ private:
             if (result.isOk())
             {
                 successCount_++;
-                if (logger_)
+                if (logger_ && running_)
                 {
                     logger_->debug("Downloaded tile successfully");
                 }
@@ -229,13 +229,13 @@ private:
             else
             {
                 failureCount_++;
-                if (logger_)
+                if (logger_ && running_)
                 {
                     logger_->warning("Download failed: " + result.error().message);
                 }
             }
 
-            if (task.callback)
+            if (task.callback && running_)
             {
                 task.callback(task.coord, std::move(result));
             }
@@ -291,6 +291,8 @@ public:
     }
 
     void loadTileAsync(const TileCoord& coord, TileCallback callback) override {
+        if (!running_) return;
+        
         std::string url = buildUrl(coord);
 
         std::lock_guard<std::mutex> lock(queueMutex_);
@@ -308,7 +310,7 @@ public:
         std::queue<DownloadTask> empty;
         std::swap(taskQueue_, empty);
 
-        if (logger_)
+        if (logger_ && running_)
         {
             logger_->info("Cancelled all pending downloads");
         }
