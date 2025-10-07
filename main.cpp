@@ -1,0 +1,94 @@
+#include "Application.h"
+#include "Configuration.h"
+#include "ILogger.h"
+#include <iostream>
+#include <memory>
+
+using namespace globe;
+
+int main(int argc, char** argv) {
+    try
+    {
+        // Create logger
+        auto logger = std::make_shared<ConsoleLogger>();
+        logger->setLevel(LogLevel::Info);
+
+        // Create configuration
+        Configuration config;
+
+        // Configure rendering
+        RenderConfig renderConfig;
+        renderConfig.windowWidth = 1920;
+        renderConfig.windowHeight = 1080;
+        renderConfig.msaaSamples = 4;
+        renderConfig.fieldOfView = 45.0f;
+        renderConfig.nearPlane = 10.0f;
+        renderConfig.farPlane = 100000.0f;
+        renderConfig.enableVSync = true;
+        renderConfig.enableFrustumCulling = true;
+        config.setRender(renderConfig);
+
+        // Configure tiles
+        TileConfig tileConfig;
+        tileConfig.serverUrl = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+        tileConfig.userAgent = "WMTS-Globe-Renderer-Production/2.0";
+        tileConfig.tileSize = 256;
+        tileConfig.minZoomLevel = 1;
+        tileConfig.maxZoomLevel = 9;
+        tileConfig.tilesPerFrame = 10;
+        tileConfig.downloadThreads = 8;
+        tileConfig.downloadTimeoutSeconds = 10;
+        config.setTile(tileConfig);
+
+        // Configure caching
+        CacheConfig cacheConfig;
+        cacheConfig.directory = "./tile_cache";
+        cacheConfig.maxMemoryCacheSizeMB = 512;
+        cacheConfig.maxDiskCacheSizeMB = 2048;
+        cacheConfig.enableDiskCache = true;
+        cacheConfig.enableMemoryCache = true;
+        config.setCache(cacheConfig);
+
+        // Configure mesh
+        MeshConfig meshConfig;
+        meshConfig.subdivisions = 64;
+        meshConfig.earthRadiusKm = 6371.0;
+        config.setMesh(meshConfig);
+
+        // Configure camera
+        CameraConfig cameraConfig;
+        cameraConfig.initialDistance = 15000.0f;
+        cameraConfig.minDistance = 500.0f;
+        cameraConfig.maxDistance = 50000.0f;
+        cameraConfig.zoomSpeed = 1.0f;
+        cameraConfig.rotationSensitivity = 1.0f;
+        config.setCamera(cameraConfig);
+
+        // Validate configuration
+        std::string validationError;
+        if (!config.validate(validationError))
+        {
+            logger->critical("Configuration validation failed: " + validationError);
+            return 1;
+        }
+
+        logger->info("Configuration validated successfully");
+
+        // Create and run application
+        Application app(config);
+        app.setLogger(logger);
+
+        return app.run();
+
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "Fatal error: " << e.what() << std::endl;
+        return 1;
+    }
+    catch (...)
+    {
+        std::cerr << "Unknown fatal error occurred" << std::endl;
+        return 1;
+    }
+}
