@@ -199,9 +199,22 @@ public:
     }
     
     double calculateTileRadius(int zoomLevel) const {
+        // Calculate the maximum angular extent of a tile
+        // Tiles are square in lon/lat space but distorted on sphere
         int tilesAtZoom = 1 << zoomLevel;
-        double tileAngle = 360.0 / tilesAtZoom * M_PI / 180.0;
-        return config_.earthRadiusKm * tileAngle * 1.5; // Conservative estimate
+        double lonAngle = 360.0 / tilesAtZoom * M_PI / 180.0;  // radians
+
+        // Latitude range in Mercator (worst case at equator where tiles are largest)
+        double latAngle = lonAngle;  // Approximate: tiles are roughly square in degrees
+
+        // Chord length for the tile diagonal (Pythagorean on sphere surface)
+        // For small angles: chord ≈ radius × angle
+        // Diagonal angle = sqrt(lon² + lat²)
+        double diagonalAngle = sqrt(lonAngle * lonAngle + latAngle * latAngle);
+
+        // Bounding sphere radius = half the diagonal chord length
+        // Add small margin for Mercator distortion
+        return config_.earthRadiusKm * sin(diagonalAngle / 2.0) * 1.1;
     }
 };
 

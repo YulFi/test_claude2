@@ -2,6 +2,9 @@
 
 #include <string>
 #include <cstdint>
+#include "WMTSCapabilities.h"
+#include "ILogger.h"
+#include <memory>
 
 namespace globe {
 
@@ -18,6 +21,7 @@ struct RenderConfig {
 
 struct TileConfig {
     std::string serverUrl = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+    std::string capabilitiesUrl = "https://osmlab.github.io/wmts-osm/WMTSCapabilities.xml";
     std::string userAgent = "WMTS-Globe-Renderer/2.0";
     int tileSize = 256;
     int minZoomLevel = 1;
@@ -91,7 +95,23 @@ public:
         camera_ = config;
         return *this;
     }
-    
+
+    // Auto-detect max zoom from WMTS server
+    bool autoDetectMaxZoom(std::shared_ptr<ILogger> logger = nullptr) {
+        auto result = WMTSCapabilities::getMaxZoomLevel(
+            tile_.capabilitiesUrl,
+            tile_.userAgent,
+            tile_.downloadTimeoutSeconds,
+            logger
+        );
+
+        if (result.isOk()) {
+            tile_.maxZoomLevel = result.value();
+            return true;
+        }
+        return false;
+    }
+
     // Validation
     bool validate(std::string& errorMessage) const {
         if (render_.windowWidth <= 0 || render_.windowHeight <= 0) {

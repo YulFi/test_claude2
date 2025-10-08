@@ -31,6 +31,7 @@ int main(int argc, char** argv) {
         // Configure tiles
         TileConfig tileConfig;
         tileConfig.serverUrl = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+        tileConfig.capabilitiesUrl = "https://osmlab.github.io/wmts-osm/WMTSCapabilities.xml";
         tileConfig.userAgent = "WMTS-Globe-Renderer-Production/2.0";
         tileConfig.tileSize = 256;
         tileConfig.minZoomLevel = 1;
@@ -39,6 +40,27 @@ int main(int argc, char** argv) {
         tileConfig.downloadThreads = 8;
         tileConfig.downloadTimeoutSeconds = 10;
         config.setTile(tileConfig);
+
+        // Auto-detect max zoom level from WMTS server
+        logger->info("Auto-detecting maximum zoom level...");
+        if (config.autoDetectMaxZoom(logger)) {
+            int detectedZoom = config.tile().maxZoomLevel;
+            logger->info("Successfully auto-detected max zoom level: " + std::to_string(detectedZoom));
+
+            // Cap to reasonable level for OpenStreetMap (tiles may not exist everywhere at high zoom)
+            const int reasonableMaxZoom = 13;
+            if (detectedZoom > reasonableMaxZoom) {
+                logger->warning("Detected zoom " + std::to_string(detectedZoom) +
+                               " is high. Capping to " + std::to_string(reasonableMaxZoom) +
+                               " (tiles may not exist everywhere at higher zoom levels)");
+                TileConfig updatedConfig = config.tile();
+                updatedConfig.maxZoomLevel = reasonableMaxZoom;
+                config.setTile(updatedConfig);
+            }
+        } else {
+            logger->warning("Failed to auto-detect, using configured max zoom level: " +
+                            std::to_string(config.tile().maxZoomLevel));
+        }
 
         // Configure caching
         CacheConfig cacheConfig;

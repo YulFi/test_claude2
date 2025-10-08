@@ -47,7 +47,7 @@ public:
     glm::quat getRotation() const { return rotation_; }
     float getDistance() const { return distance_; }
 
-    // Zoom
+    // Simple zoom
     void zoom(float delta) {
         float speed = calculateZoomSpeed();
         distance_ -= delta * speed;
@@ -64,7 +64,7 @@ public:
         rotation_ = glm::normalize(rotation);
     }
 
-    // Drag operations
+    // Simple drag operations
     void startDrag(const glm::vec3& surfacePoint) {
         isDragging_ = true;
         dragStartPoint_ = surfacePoint;

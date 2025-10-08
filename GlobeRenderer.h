@@ -54,14 +54,84 @@ private:
     // Current state
     int currentZoom_ = 2;
     std::vector<TileCoord> pendingLoads_;
-    
+    int frameCount_ = 0;
+
+    // Track camera state to detect changes
+    glm::quat lastRotation_;
+    float lastDistance_ = -1.0f;
+    int lastZoom_ = -1;
+    std::vector<VisibleTile> cachedVisibleTiles_;
+    bool visibilityDirty_ = true;
+
+    // Background visibility calculation thread
+    std::thread visibilityThread_;
+    std::atomic<bool> visibilityThreadRunning_{false};
+    std::atomic<bool> visibilityUpdateRequested_{false};
+    std::mutex visibilityMutex_;
+    std::condition_variable visibilityCv_;
+
+    // Shared data for visibility thread
+    struct VisibilityRequest {
+        int zoomLevel;
+        glm::vec3 cameraPosition;
+        glm::quat cameraRotation;
+        float cameraDistance;
+    };
+    VisibilityRequest pendingRequest_;
+    VisibilityRequest currentRequest_;
+
     // Thread safety for async callbacks
     std::atomic<bool> isShuttingDown_{false};
     mutable std::mutex textureMutex_;
-    
+
     // Statistics
     RenderStats stats_;
-    
+
+    void visibilityWorkerThread() {
+        while (visibilityThreadRunning_) {
+            VisibilityRequest request;
+            bool hasWork = false;
+
+            // Wait for work
+            {
+                std::unique_lock<std::mutex> lock(visibilityMutex_);
+                visibilityCv_.wait(lock, [this] {
+                    return visibilityUpdateRequested_.load() || !visibilityThreadRunning_;
+                });
+
+                if (!visibilityThreadRunning_) break;
+
+                if (visibilityUpdateRequested_) {
+                    request = pendingRequest_;
+                    visibilityUpdateRequested_ = false;
+                    hasWork = true;
+                }
+            }
+
+            if (hasWork && visibilityThreadRunning_) {
+                // Calculate visibility (expensive operation - runs in background)
+                auto visible = visibilityManager_->getVisibleTiles(
+                    request.zoomLevel,
+                    request.cameraPosition,
+                    true
+                );
+
+                if (!visibilityThreadRunning_) break;
+
+                // Update cached results
+                {
+                    std::lock_guard<std::mutex> lock(visibilityMutex_);
+                    cachedVisibleTiles_ = std::move(visible);
+                    currentRequest_ = request;
+                }
+
+                if (logger_ && visibilityThreadRunning_) {
+                    logger_->debug("Background visibility: " + std::to_string(cachedVisibleTiles_.size()) + " tiles visible");
+                }
+            }
+        }
+    }
+
     void createShader() {
         const char* vertSrc = R"(
             #version 330 core
@@ -85,18 +155,28 @@ private:
         const char* fragSrc = R"(
             #version 330 core
             out vec4 FragColor;
-            
+
             in vec2 TexCoord;
             in vec3 FragPos;
-            
+
             uniform sampler2D tileTexture;
             uniform vec3 lightDir;
-            
+
             void main() {
                 vec3 norm = normalize(FragPos);
                 float diff = max(dot(norm, lightDir), 0.3);
                 vec4 texColor = texture(tileTexture, TexCoord);
-                FragColor = vec4(texColor.rgb * diff, texColor.a);
+
+                // Add yellow debug border
+                float borderWidth = 0.01;
+                bool isBorder = TexCoord.x < borderWidth || TexCoord.x > (1.0 - borderWidth) ||
+                                TexCoord.y < borderWidth || TexCoord.y > (1.0 - borderWidth);
+
+                if (isBorder) {
+                    FragColor = vec4(1.0, 1.0, 0.0, 1.0); // Yellow border
+                } else {
+                    FragColor = vec4(texColor.rgb * diff, texColor.a);
+                }
             }
         )";
         
@@ -131,10 +211,14 @@ private:
             ensurePatchGenerated(coord);
             
             // Request tile asynchronously
-            tileManager_->getTileAsync(coord, 
+            tileManager_->getTileAsync(coord,
                 [this, coord](const TileCoord& c, Result<TileData> result) {
                     if (result.isOk()) {
                         uploadTexture(c, result.value());
+                    } else if (logger_ && !isShuttingDown_) {
+                        logger_->warning("Failed to load tile z=" + std::to_string(c.z) +
+                                       " x=" + std::to_string(c.x) + " y=" + std::to_string(c.y) +
+                                       ": " + result.error().message);
                     }
                 });
             
@@ -181,15 +265,16 @@ public:
         : config_(config)
         , logger_(std::move(logger))
         , tileManager_(std::move(tileManager))
+        , lastRotation_(1.0f, 0.0f, 0.0f, 0.0f)  // Initialize to identity quaternion
     {
         // Create components
         meshGenerator_ = std::make_unique<MeshGenerator>(config.mesh());
         lodCalculator_ = std::make_unique<LODCalculator>(config.tile(), config.mesh());
         visibilityManager_ = std::make_unique<VisibilityManager>(*meshGenerator_);
-        
+
         // Create shader
         createShader();
-        
+
         if (logger_) {
             logger_->info("GlobeRenderer initialized");
         }
@@ -234,33 +319,80 @@ public:
                 logger_->info("Zoom level changed: " + std::to_string(currentZoom_) +
                              " -> " + std::to_string(desiredZoom));
             }
+
+            int oldZoom = currentZoom_;
             currentZoom_ = desiredZoom;
             pendingLoads_.clear();
+            visibilityDirty_ = true;  // Force visibility recalculation
+
+            // Clear old patches and textures from previous zoom level to save memory
+            std::vector<TileCoord> toRemove;
+            for (const auto& [coord, _] : patches_) {
+                if (coord.z != currentZoom_) {
+                    toRemove.push_back(coord);
+                }
+            }
+
+            for (const auto& coord : toRemove) {
+                patches_.erase(coord);
+                {
+                    std::lock_guard<std::mutex> lock(textureMutex_);
+                    textures_.erase(coord);
+                }
+            }
+
+            if (logger_ && !toRemove.empty()) {
+                logger_->info("Cleared " + std::to_string(toRemove.size()) +
+                             " patches from zoom level " + std::to_string(oldZoom));
+            }
         }
         
-        // Get visible tiles
+        // Check if camera state changed (rotation or zoom)
         glm::vec3 camPos = camera.getPosition();
-        auto visibleTiles = visibilityManager_->getVisibleTiles(currentZoom_, camPos, true);
-        
-        // Queue unloaded tiles
+        glm::quat currentRotation = camera.getRotation();
+        float currentDistance = camera.getDistance();
+
+        // Detect significant changes
+        // Use dot product to compare quaternions (more robust than component comparison)
+        float dotProduct = glm::abs(glm::dot(currentRotation, lastRotation_));
+        bool rotationChanged = dotProduct < 0.9999f;  // Angle changed by more than ~0.8 degrees
+
+        bool distanceChanged = glm::abs(currentDistance - lastDistance_) > 10.0f;  // 10km threshold
+        bool zoomChanged = (currentZoom_ != lastZoom_);
+
+        // Count loaded tiles (needed for stats)
         std::vector<TileCoord> loaded;
         for (const auto& [coord, _] : patches_) {
             if (coord.z == currentZoom_) {
                 loaded.push_back(coord);
             }
         }
-        
-        auto toLoad = visibilityManager_->getPrioritizedLoadList(
-            currentZoom_, camPos, loaded, 100
-        );
-        
-        for (const auto& coord : toLoad) {
-            if (std::find(pendingLoads_.begin(), pendingLoads_.end(), coord) 
-                == pendingLoads_.end()) {
+
+        // Only recalculate visibility and load queue if something changed
+        if (visibilityDirty_ || rotationChanged || distanceChanged || zoomChanged) {
+            cachedVisibleTiles_ = visibilityManager_->getVisibleTiles(currentZoom_, camPos, true);
+
+            lastRotation_ = currentRotation;
+            lastDistance_ = currentDistance;
+            lastZoom_ = currentZoom_;
+            visibilityDirty_ = false;
+
+            if (logger_) {
+                logger_->debug("Recalculated visibility: " + std::to_string(cachedVisibleTiles_.size()) + " tiles visible");
+            }
+
+            // Update load queue when visibility changes
+            auto toLoad = visibilityManager_->getPrioritizedLoadList(
+                currentZoom_, camPos, loaded, 100
+            );
+
+            // Replace pending loads with new prioritized list
+            pendingLoads_.clear();
+            for (const auto& coord : toLoad) {
                 pendingLoads_.push_back(coord);
             }
         }
-        
+
         // Process some pending loads
         processPendingLoads();
         
@@ -278,29 +410,67 @@ public:
         
         for (auto& [coord, patch] : patches_) {
             if (coord.z != currentZoom_) continue;
-            
+
             visible++;
-            
-            if (!visibilityManager_->isVisible(patch)) {
+
+            if (!visibilityManager_->isVisible(patch, camPos)) {
                 continue;
             }
-            
-            rendered++;
-            
+
             // Bind texture if available (thread-safe)
+            bool hasTexture = false;
             {
                 std::lock_guard<std::mutex> lock(textureMutex_);
                 auto texIt = textures_.find(coord);
                 if (texIt != textures_.end()) {
                     texIt->second.bind();
+                    hasTexture = true;
                 }
             }
-            
+
+            // Only render if texture is loaded
+            if (!hasTexture) {
+                continue;
+            }
+
+            rendered++;
+
             // Draw
             patch.vao.bind();
             glDrawElements(GL_TRIANGLES, patch.indices.size(), GL_UNSIGNED_INT, 0);
         }
-        
+
+        // Periodically clean up patches on back side of globe (every 60 frames)
+        frameCount_++;
+        if (frameCount_ >= 60) {
+            frameCount_ = 0;
+
+            std::vector<TileCoord> toRemove;
+            for (const auto& [coord, patch] : patches_) {
+                if (coord.z == currentZoom_ && !visibilityManager_->isVisible(patch, camPos)) {
+                    // Keep track of tiles that are not visible
+                    toRemove.push_back(coord);
+                }
+            }
+
+            // Only remove if we have excessive patches (more than 2x what should be visible)
+            int maxReasonable = lodCalculator_->getTotalTilesAtZoom(currentZoom_) / 2;
+            if (static_cast<int>(patches_.size()) > maxReasonable && !toRemove.empty()) {
+                for (const auto& coord : toRemove) {
+                    patches_.erase(coord);
+                    {
+                        std::lock_guard<std::mutex> lock(textureMutex_);
+                        textures_.erase(coord);
+                    }
+                }
+
+                if (logger_) {
+                    logger_->debug("Cleaned up " + std::to_string(toRemove.size()) +
+                                  " invisible patches at zoom " + std::to_string(currentZoom_));
+                }
+            }
+        }
+
         // Update stats
         stats_.currentZoom = currentZoom_;
         stats_.visibleTiles = visible;

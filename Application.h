@@ -233,7 +233,7 @@ private:
             int width, height;
             glfwGetFramebufferSize(window_, &width, &height);
             glViewport(0, 0, width, height);
-            
+
             // Render
             renderer_->render(*camera_, width, height);
             
@@ -252,12 +252,14 @@ private:
                 const auto& stats = renderer_->getStats();
                 std::string title = "WMTS Globe | FPS: " + std::to_string((int)avgFPS_) +
                                   " | Zoom: " + std::to_string(stats.currentZoom) +
-                                  " | Distance: " + std::to_string((int)camera_->getDistance()) + "km";
-                
+                                  " | Distance: " + std::to_string((int)camera_->getDistance()) + "km" +
+                                  " | Visible: " + std::to_string(stats.visibleTiles) +
+                                  " | Drawn: " + std::to_string(stats.renderedTiles);
+
                 if (stats.pendingLoads > 0) {
                     title += " | Loading: " + std::to_string(stats.pendingLoads);
                 }
-                
+
                 glfwSetWindowTitle(window_, title.c_str());
                 
                 lastStatsTime_ = currentTime;
