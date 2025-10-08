@@ -76,9 +76,11 @@ private:
         glm::vec3 cameraPosition;
         glm::quat cameraRotation;
         float cameraDistance;
+        std::vector<TileCoord> loadedTiles;
     };
     VisibilityRequest pendingRequest_;
     VisibilityRequest currentRequest_;
+    std::vector<TileCoord> cachedPendingLoads_;  // Calculated in background
 
     // Thread safety for async callbacks
     std::atomic<bool> isShuttingDown_{false};
@@ -118,15 +120,27 @@ private:
 
                 if (!visibilityThreadRunning_) break;
 
+                // Calculate prioritized load list (also expensive - runs in background)
+                auto toLoad = visibilityManager_->getPrioritizedLoadList(
+                    request.zoomLevel,
+                    request.cameraPosition,
+                    request.loadedTiles,
+                    100
+                );
+
+                if (!visibilityThreadRunning_) break;
+
                 // Update cached results
                 {
                     std::lock_guard<std::mutex> lock(visibilityMutex_);
                     cachedVisibleTiles_ = std::move(visible);
+                    cachedPendingLoads_ = std::move(toLoad);
                     currentRequest_ = request;
                 }
 
                 if (logger_ && visibilityThreadRunning_) {
-                    logger_->debug("Background visibility: " + std::to_string(cachedVisibleTiles_.size()) + " tiles visible");
+                    logger_->debug("Background visibility: " + std::to_string(cachedVisibleTiles_.size()) +
+                                 " visible, " + std::to_string(cachedPendingLoads_.size()) + " to load");
                 }
             }
         }
@@ -275,17 +289,30 @@ public:
         // Create shader
         createShader();
 
+        // Start background visibility thread
+        visibilityThreadRunning_ = true;
+        visibilityThread_ = std::thread(&GlobeRenderer::visibilityWorkerThread, this);
+
         if (logger_) {
-            logger_->info("GlobeRenderer initialized");
+            logger_->info("GlobeRenderer initialized with background visibility thread");
         }
     }
     
     ~GlobeRenderer() {
         isShuttingDown_ = true;
-        
+
+        // Stop visibility thread
+        visibilityThreadRunning_ = false;
+        visibilityUpdateRequested_ = false;
+        visibilityCv_.notify_all();
+
+        if (visibilityThread_.joinable()) {
+            visibilityThread_.join();
+        }
+
         // Wait a bit for pending callbacks to check the flag
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        
+
         if (logger_) {
             logger_->info("GlobeRenderer destroyed");
         }
@@ -368,28 +395,45 @@ public:
             }
         }
 
-        // Only recalculate visibility and load queue if something changed
+        // Only request visibility recalculation if something changed
         if (visibilityDirty_ || rotationChanged || distanceChanged || zoomChanged) {
-            cachedVisibleTiles_ = visibilityManager_->getVisibleTiles(currentZoom_, camPos, true);
+            // Request background visibility calculation
+            {
+                std::lock_guard<std::mutex> lock(visibilityMutex_);
+                pendingRequest_.zoomLevel = currentZoom_;
+                pendingRequest_.cameraPosition = camPos;
+                pendingRequest_.cameraRotation = currentRotation;
+                pendingRequest_.cameraDistance = currentDistance;
+                pendingRequest_.loadedTiles = loaded;  // Pass loaded tiles to background thread
+                visibilityUpdateRequested_ = true;
+            }
+            visibilityCv_.notify_one();
 
             lastRotation_ = currentRotation;
             lastDistance_ = currentDistance;
             lastZoom_ = currentZoom_;
             visibilityDirty_ = false;
+        }
 
-            if (logger_) {
-                logger_->debug("Recalculated visibility: " + std::to_string(cachedVisibleTiles_.size()) + " tiles visible");
-            }
+        // Use cached results from background thread (thread-safe read)
+        std::vector<VisibleTile> visibleTiles;
+        std::vector<TileCoord> toLoad;
+        {
+            std::lock_guard<std::mutex> lock(visibilityMutex_);
+            visibleTiles = cachedVisibleTiles_;
+            toLoad = cachedPendingLoads_;
+        }
 
-            // Update load queue when visibility changes
-            auto toLoad = visibilityManager_->getPrioritizedLoadList(
-                currentZoom_, camPos, loaded, 100
-            );
-
-            // Replace pending loads with new prioritized list
+        // Update load queue with background-calculated results
+        if (!toLoad.empty()) {
             pendingLoads_.clear();
             for (const auto& coord : toLoad) {
                 pendingLoads_.push_back(coord);
+            }
+
+            if (logger_) {
+                logger_->debug("Visible: " + std::to_string(visibleTiles.size()) +
+                             ", Pending loads: " + std::to_string(pendingLoads_.size()));
             }
         }
 
@@ -473,13 +517,13 @@ public:
 
         // Update stats
         stats_.currentZoom = currentZoom_;
-        stats_.visibleTiles = visible;
+        stats_.visibleTiles = visibleTiles.size();  // Use background-calculated visibility
         stats_.renderedTiles = rendered;
         stats_.loadedTiles = loaded.size();
         stats_.totalTilesAtZoom = lodCalculator_->getTotalTilesAtZoom(currentZoom_);
         stats_.pendingLoads = pendingLoads_.size();
-        stats_.cullingPercentage = visible > 0 ? 
-            100.0f * (visible - rendered) / visible : 0.0f;
+        stats_.cullingPercentage = stats_.visibleTiles > 0 ?
+            100.0f * (stats_.visibleTiles - rendered) / stats_.visibleTiles : 0.0f;
         stats_.loadPercentage = 100.0f * loaded.size() / stats_.totalTilesAtZoom;
     }
     
