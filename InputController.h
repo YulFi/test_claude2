@@ -158,28 +158,30 @@ public:
     
     void onScroll(double xoffset, double yoffset) {
         // Pre-calculated distances for 1:1 pixel mapping at 1080p, 45° FOV
-        // Each zoom level has tile pixels = screen pixels
+        // Formula: distance = (earthCircumference / 2^zoom / 256) * screenHeight / (2 * tan(fov/2)) + earthRadius
+        // Earth circumference = 40,075 km, radius = 6,371 km
+        // For 1080p and 45° FOV: distance = (156.543 / 2^zoom) * 1080 / 0.8284 + 6371
         static const float zoomDistances[] = {
-            40000.0f,  // Zoom 1
-            20000.0f,  // Zoom 2
-            10000.0f,  // Zoom 3
-            7000.0f,   // Zoom 4
-            6500.0f,   // Zoom 5
-            6450.0f,   // Zoom 6
-            6425.0f,   // Zoom 7
-            6410.0f,   // Zoom 8
-            6405.0f,   // Zoom 9
-            6400.0f,   // Zoom 10
-            6397.0f,   // Zoom 11
-            6395.0f,   // Zoom 12
-            6393.0f,   // Zoom 13
-            6392.0f,   // Zoom 14
-            6391.0f,   // Zoom 15
-            6390.5f,   // Zoom 16
-            6390.2f,   // Zoom 17
-            6390.1f,   // Zoom 18
-            6390.0f,   // Zoom 19
-            6389.9f    // Zoom 20
+            40000.0f,  // Zoom 1:  tile is huge, very far
+            26400.0f,  // Zoom 2:
+            16571.0f,  // Zoom 3:
+            10657.0f,  // Zoom 4:
+            7700.0f,   // Zoom 5:
+            7221.0f,   // Zoom 6:
+            6896.0f,   // Zoom 7:
+            6634.0f,   // Zoom 8:
+            6503.0f,   // Zoom 9:
+            6437.0f,   // Zoom 10:
+            6404.0f,   // Zoom 11:
+            6387.5f,   // Zoom 12: getting very close now
+            6379.3f,   // Zoom 13:
+            6375.1f,   // Zoom 14:
+            6373.1f,   // Zoom 15:
+            6372.0f,   // Zoom 16: almost at surface
+            6371.5f,   // Zoom 17:
+            6371.3f,   // Zoom 18:
+            6371.1f,   // Zoom 19:
+            6371.05f   // Zoom 20: nearly touching surface (50m above)
         };
         const int maxZoom = 20;
         const int minZoom = 1;

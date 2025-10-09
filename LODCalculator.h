@@ -79,26 +79,26 @@ public:
             int zoom;
             float minDistance;
         } zoomThresholds[] = {
-            {1, 30000.0f},
-            {2, 15000.0f},
-            {3, 8500.0f},
-            {4, 6750.0f},
-            {5, 6475.0f},
-            {6, 6437.0f},
-            {7, 6417.0f},
-            {8, 6407.0f},
-            {9, 6402.0f},
-            {10, 6398.0f},
-            {11, 6396.0f},
-            {12, 6394.0f},
-            {13, 6392.5f},
-            {14, 6391.5f},
-            {15, 6390.7f},
-            {16, 6390.3f},
-            {17, 6390.15f},
-            {18, 6390.05f},
-            {19, 6389.95f},
-            {20, 6389.0f}
+            {1, 33200.0f},   // Between zoom 1 and 2
+            {2, 21486.0f},   // Between zoom 2 and 3
+            {3, 13614.0f},   // Between zoom 3 and 4
+            {4, 9179.0f},    // Between zoom 4 and 5
+            {5, 7461.0f},    // Between zoom 5 and 6
+            {6, 7059.0f},    // Between zoom 6 and 7
+            {7, 6765.0f},    // Between zoom 7 and 8
+            {8, 6569.0f},    // Between zoom 8 and 9
+            {9, 6470.0f},    // Between zoom 9 and 10
+            {10, 6421.0f},   // Between zoom 10 and 11
+            {11, 6396.0f},   // Between zoom 11 and 12
+            {12, 6383.0f},   // Between zoom 12 and 13
+            {13, 6377.0f},   // Between zoom 13 and 14
+            {14, 6374.0f},   // Between zoom 14 and 15
+            {15, 6372.5f},   // Between zoom 15 and 16
+            {16, 6371.8f},   // Between zoom 16 and 17
+            {17, 6371.4f},   // Between zoom 17 and 18
+            {18, 6371.2f},   // Between zoom 18 and 19
+            {19, 6371.08f},  // Between zoom 19 and 20
+            {20, 6371.0f}    // Zoom 20 and below
         };
 
         int bestZoom = tileConfig_.minZoomLevel;
