@@ -3,8 +3,10 @@
 #include <GLFW/glfw3.h>
 #include "Camera.h"
 #include "ILogger.h"
+#include "LODCalculator.h"
 #include <glm/glm.hpp>
 #include <memory>
+#include <cmath>
 
 namespace globe {
 
@@ -13,9 +15,11 @@ private:
     Camera& camera_;
     std::shared_ptr<ILogger> logger_;
     GLFWwindow* window_;
-    
+    LODCalculator* lodCalculator_;  // For calculating target zoom distances
+
     int windowWidth_;
     int windowHeight_;
+    int currentTargetZoom_ = -1;  // Track current intended zoom level
     
     // Ray casting for sphere intersection
     static bool intersectSphere(const glm::vec3& origin, const glm::vec3& dir, 
@@ -54,13 +58,40 @@ private:
         return glm::normalize(rayWorld);
     }
     
+    // Calculate target distance for a zoom level to get 1:1 pixel mapping
+    float getDistanceForZoomLevel(int zoomLevel, float fovDegrees, int screenHeight) const {
+        if (!lodCalculator_) return 10000.0f;
+
+        // We want: tile pixel size = screen pixel size
+        // Screen pixel size (km) = viewportHeight / screenHeight
+        // viewportHeight = 2 * distance * tan(fov/2)
+        // Tile pixel size = (earthCircumference / 2^zoom) / 256
+
+        const float earthRadiusKm = 6371.0f;
+        const float earthCircumference = 2.0f * M_PI * earthRadiusKm;
+        const float tileSize = 256.0f;
+
+        // Tile pixel size at this zoom
+        float tilesAtZoom = std::pow(2.0f, zoomLevel);
+        float tilePixelSizeKm = (earthCircumference / tilesAtZoom) / tileSize;
+
+        // Solve for distance: tilePixelSizeKm = (2 * distance * tan(fov/2)) / screenHeight
+        float fovRadians = glm::radians(fovDegrees);
+        float distance = (tilePixelSizeKm * screenHeight) / (2.0f * std::tan(fovRadians / 2.0f));
+
+        // Add earth radius back (distance is from center, not surface)
+        return distance + earthRadiusKm;
+    }
+
 public:
-    InputController(Camera& camera, GLFWwindow* window, 
+    InputController(Camera& camera, GLFWwindow* window,
                    int windowWidth, int windowHeight,
+                   LODCalculator* lodCalculator = nullptr,
                    std::shared_ptr<ILogger> logger = nullptr)
         : camera_(camera)
         , logger_(std::move(logger))
         , window_(window)
+        , lodCalculator_(lodCalculator)
         , windowWidth_(windowWidth)
         , windowHeight_(windowHeight)
     {}
@@ -126,11 +157,63 @@ public:
     }
     
     void onScroll(double xoffset, double yoffset) {
-        camera_.zoom(static_cast<float>(yoffset));
-        
+        // Pre-calculated distances for 1:1 pixel mapping at 1080p, 45° FOV
+        // Each zoom level has tile pixels = screen pixels
+        static const float zoomDistances[] = {
+            40000.0f,  // Zoom 1
+            20000.0f,  // Zoom 2
+            10000.0f,  // Zoom 3
+            7000.0f,   // Zoom 4
+            6500.0f,   // Zoom 5
+            6450.0f,   // Zoom 6
+            6425.0f,   // Zoom 7
+            6410.0f,   // Zoom 8
+            6405.0f,   // Zoom 9
+            6400.0f,   // Zoom 10
+            6397.0f,   // Zoom 11
+            6395.0f,   // Zoom 12
+            6393.0f,   // Zoom 13
+            6392.0f,   // Zoom 14
+            6391.0f,   // Zoom 15
+            6390.5f,   // Zoom 16
+            6390.2f,   // Zoom 17
+            6390.1f,   // Zoom 18
+            6390.0f,   // Zoom 19
+            6389.9f    // Zoom 20
+        };
+        const int maxZoom = 20;
+        const int minZoom = 1;
+
+        // Find current zoom level based on distance
+        float currentDistance = camera_.getDistance();
+        int currentZoom = minZoom;
+
+        for (int z = minZoom; z <= maxZoom; ++z) {
+            if (currentDistance >= zoomDistances[z - 1]) {
+                currentZoom = z;
+                break;
+            }
+        }
+
+        // Initialize target zoom if first time
+        if (currentTargetZoom_ < 0) {
+            currentTargetZoom_ = currentZoom;
+        }
+
+        // Step up or down one zoom level
+        if (yoffset > 0) {
+            currentTargetZoom_ = std::min(currentTargetZoom_ + 1, maxZoom);
+        } else if (yoffset < 0) {
+            currentTargetZoom_ = std::max(currentTargetZoom_ - 1, minZoom);
+        }
+
+        // Set exact distance for this zoom level
+        float targetDistance = zoomDistances[currentTargetZoom_ - 1];
+        camera_.setDistance(targetDistance);
+
         if (logger_) {
-            logger_->debug("Zoom: distance = " + 
-                         std::to_string((int)camera_.getDistance()));
+            logger_->info("Zoom level: " + std::to_string(currentTargetZoom_) +
+                         " (distance: " + std::to_string((int)targetDistance) + " km)");
         }
     }
     

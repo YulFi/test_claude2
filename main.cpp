@@ -35,7 +35,7 @@ int main(int argc, char** argv) {
         tileConfig.userAgent = "WMTS-Globe-Renderer-Production/2.0";
         tileConfig.tileSize = 256;
         tileConfig.minZoomLevel = 1;
-        tileConfig.maxZoomLevel = 9;
+        tileConfig.maxZoomLevel = 18;  // OpenStreetMap goes up to 19, we set 18 as default
         tileConfig.tilesPerFrame = 10;
         tileConfig.downloadThreads = 8;
         tileConfig.downloadTimeoutSeconds = 10;
@@ -48,11 +48,11 @@ int main(int argc, char** argv) {
             logger->info("Successfully auto-detected max zoom level: " + std::to_string(detectedZoom));
 
             // Cap to reasonable level for OpenStreetMap (tiles may not exist everywhere at high zoom)
-            const int reasonableMaxZoom = 13;
+            const int reasonableMaxZoom = 19;  // OSM max is 19
             if (detectedZoom > reasonableMaxZoom) {
                 logger->warning("Detected zoom " + std::to_string(detectedZoom) +
                                " is high. Capping to " + std::to_string(reasonableMaxZoom) +
-                               " (tiles may not exist everywhere at higher zoom levels)");
+                               " (OpenStreetMap maximum)");
                 TileConfig updatedConfig = config.tile();
                 updatedConfig.maxZoomLevel = reasonableMaxZoom;
                 config.setTile(updatedConfig);
@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
 
         // Configure mesh
         MeshConfig meshConfig;
-        meshConfig.subdivisions = 64;
+        meshConfig.subdivisions = 16;  // 16x16 = 256 vertices per tile (was 64x64 = 4096!)
         meshConfig.earthRadiusKm = 6371.0;
         config.setMesh(meshConfig);
 

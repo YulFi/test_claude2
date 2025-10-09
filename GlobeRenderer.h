@@ -330,8 +330,8 @@ public:
             renderConfig.farPlane
         );
         
-        // Update frustum
-        visibilityManager_->updateFrustum(projection * view);
+        // Update frustum and cache view/projection matrices for ray casting
+        visibilityManager_->updateViewProjection(view, projection, screenWidth, screenHeight);
         
         // Calculate LOD
         int desiredZoom = lodCalculator_->calculateZoomLevel(

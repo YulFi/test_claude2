@@ -4,10 +4,10 @@
 #include <GLFW/glfw3.h>
 #include "Configuration.h"
 #include "Camera.h"
-#include "GlobeRenderer.h"
+#include "SmoothGlobeRenderer.h"
 #include "InputController.h"
 #include "TileManager.h"
-#include "NetworkProvider.h"
+#include "NetworkProviderHTTP2.h"
 #include "MemoryCache.h"
 #include "DiskCache.h"
 #include "ILogger.h"
@@ -24,7 +24,7 @@ private:
     
     GLFWwindow* window_ = nullptr;
     std::unique_ptr<Camera> camera_;
-    std::unique_ptr<GlobeRenderer> renderer_;
+    std::unique_ptr<SmoothGlobeRenderer> renderer_;
     std::unique_ptr<InputController> input_;
     std::shared_ptr<TileManager> tileManager_;
     
@@ -181,7 +181,7 @@ private:
             logger_
         );
         
-        auto networkProvider = std::make_shared<NetworkProvider>(
+        auto networkProvider = std::make_shared<NetworkProviderHTTP2>(
             tileConfig,
             logger_
         );
@@ -194,7 +194,7 @@ private:
         );
         
         // Create renderer
-        renderer_ = std::make_unique<GlobeRenderer>(
+        renderer_ = std::make_unique<SmoothGlobeRenderer>(
             config_,
             tileManager_,
             logger_
@@ -206,8 +206,7 @@ private:
             *camera_,
             window_,
             renderConfig.windowWidth,
-            renderConfig.windowHeight,
-            logger_
+            renderConfig.windowHeight
         );
         
         if (logger_) {
