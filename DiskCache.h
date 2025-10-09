@@ -9,6 +9,8 @@
 #include <mutex>
 #include <memory>
 #include <atomic>
+#include <thread>
+#include <chrono>
 
 namespace fs = std::filesystem;
 
@@ -153,6 +155,17 @@ public:
 
     ~DiskCache() {
         isShuttingDown_ = true;
+
+        // Give ongoing operations a moment to check the flag and exit
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+        // Try to acquire the lock to ensure no operations are in progress
+        // Use try_lock with timeout to avoid deadlock
+        std::unique_lock<std::mutex> lock(mutex_, std::defer_lock);
+        for (int i = 0; i < 10 && !lock.try_lock(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        // Lock will be released automatically when destructor completes
     }
 
     Result<TileData> get(const TileCoord& coord) override {

@@ -73,24 +73,49 @@ public:
             return cache_.zoomLevel;
         }
 
-        // Calculate screen resolution (km per pixel on the globe surface)
-        float screenResolution = getScreenPixelSizeKm(cameraDistance, fovDegrees, screenHeight);
+        // Use fixed distance thresholds for discrete zoom levels
+        // These match the distances set by wheel zoom for 1:1 pixel mapping
+        static const struct {
+            int zoom;
+            float minDistance;
+        } zoomThresholds[] = {
+            {1, 30000.0f},
+            {2, 15000.0f},
+            {3, 8500.0f},
+            {4, 6750.0f},
+            {5, 6475.0f},
+            {6, 6437.0f},
+            {7, 6417.0f},
+            {8, 6407.0f},
+            {9, 6402.0f},
+            {10, 6398.0f},
+            {11, 6396.0f},
+            {12, 6394.0f},
+            {13, 6392.5f},
+            {14, 6391.5f},
+            {15, 6390.7f},
+            {16, 6390.3f},
+            {17, 6390.15f},
+            {18, 6390.05f},
+            {19, 6389.95f},
+            {20, 6389.0f}
+        };
 
-        // Find the zoom level where tile resolution best matches screen resolution (1:1 pixel mapping)
         int bestZoom = tileConfig_.minZoomLevel;
-        float minRatio = std::numeric_limits<float>::max();
 
-        for (int z = tileConfig_.minZoomLevel; z <= tileConfig_.maxZoomLevel; ++z) {
-            float tileResolution = getTilePixelSizeKm(z);
+        // Find the zoom level based on distance thresholds
+        for (int i = 0; i < 20; ++i) {
+            if (zoomThresholds[i].zoom > tileConfig_.maxZoomLevel) break;
 
-            // Calculate how close we are to 1:1 ratio
-            // Ratio = 1.0 means perfect match (1 tile pixel = 1 screen pixel)
-            float ratio = std::max(tileResolution / screenResolution, screenResolution / tileResolution);
-
-            if (ratio < minRatio) {
-                minRatio = ratio;
-                bestZoom = z;
+            if (cameraDistance >= zoomThresholds[i].minDistance) {
+                bestZoom = zoomThresholds[i].zoom;
+                break;
             }
+        }
+
+        // If distance is very close, use highest zoom
+        if (cameraDistance < 6390.0f && tileConfig_.maxZoomLevel >= 20) {
+            bestZoom = 20;
         }
 
         // Update cache
