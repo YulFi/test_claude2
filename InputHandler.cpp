@@ -93,7 +93,8 @@ void InputHandler::onCursorPos(double xpos, double ypos) {
     // Use original rotation for ray casting
     glm::mat4 view = glm::translate(glm::mat4(1.0f),
                                     glm::vec3(0.0f, 0.0f, -camera_.getDistance()));
-    view = view * glm::mat4_cast(camera_.getDragStartRotation());
+    view = glm::rotate(view, camera_.getDragStartLatitude(), glm::vec3(1.0f, 0.0f, 0.0f));
+    view = glm::rotate(view, camera_.getDragStartLongitude(), glm::vec3(0.0f, 1.0f, 0.0f));
 
     glm::vec3 camPos = glm::vec3(glm::inverse(view) * glm::vec4(0, 0, 0, 1));
     glm::vec3 rayDir = getRay(xpos, ypos);
@@ -106,7 +107,53 @@ void InputHandler::onCursorPos(double xpos, double ypos) {
 }
 
 void InputHandler::onScroll(double xoffset, double yoffset) {
+    // Get cursor position
+    double mouseX, mouseY;
+    glfwGetCursorPos(window_, &mouseX, &mouseY);
+
+    // Calculate normalized cursor position (-1 to 1)
+    float cursorX = (2.0f * mouseX) / windowWidth_ - 1.0f;
+    float cursorY = 1.0f - (2.0f * mouseY) / windowHeight_;
+
+    // Get point under cursor before zoom
+    glm::vec3 camPos = camera_.getPosition();
+    glm::vec3 rayDir = getRay(mouseX, mouseY);
+
+    glm::vec3 hitPoint;
+    bool hasTarget = intersectSphere(camPos, rayDir, 6371.0f, hitPoint);
+
+    float targetLon = 0.0f, targetLat = 0.0f;
+    if (hasTarget) {
+        // Convert hit point to lat/lon
+        glm::vec3 normalized = glm::normalize(hitPoint);
+        targetLon = atan2(normalized.x, normalized.z);
+        targetLat = asin(glm::clamp(normalized.y, -1.0f, 1.0f));
+    }
+
+    // Store camera state before zoom
+    float oldLon = camera_.getLongitude();
+    float oldLat = camera_.getLatitude();
+
+    // Perform zoom
     camera_.zoom(static_cast<float>(yoffset));
+
+    // Adjust camera rotation to keep target point under cursor
+    if (hasTarget) {
+        // Calculate the field of view angle for the cursor position
+        float fov = glm::radians(45.0f);
+        float aspect = static_cast<float>(windowWidth_) / windowHeight_;
+
+        // Convert cursor position to angular offsets
+        float cursorAngleX = cursorX * glm::tan(fov * 0.5f) * aspect;
+        float cursorAngleY = cursorY * glm::tan(fov * 0.5f);
+
+        // New camera position: adjust from target based on cursor offset
+        // Using same sign convention as drag (which works correctly)
+        float newLon = targetLon + cursorAngleX;
+        float newLat = targetLat + cursorAngleY;
+
+        camera_.setRotation(newLon, newLat);
+    }
 
     if (logger_)
     {

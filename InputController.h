@@ -129,7 +129,8 @@ public:
         // Calculate ray using drag start rotation (not current rotation)
         glm::mat4 view = glm::translate(glm::mat4(1.0f),
             glm::vec3(0.0f, 0.0f, -camera_.getDistance()));
-        view = view * glm::mat4_cast(camera_.getDragStartRotation());
+        view = glm::rotate(view, camera_.getDragStartLatitude(), glm::vec3(1.0f, 0.0f, 0.0f));
+        view = glm::rotate(view, camera_.getDragStartLongitude(), glm::vec3(0.0f, 1.0f, 0.0f));
 
         glm::mat4 proj = glm::perspective(
             glm::radians(45.0f),
@@ -157,6 +158,33 @@ public:
     }
     
     void onScroll(double xoffset, double yoffset) {
+        // Get cursor position
+        double mouseX, mouseY;
+        glfwGetCursorPos(window_, &mouseX, &mouseY);
+
+        // Calculate normalized cursor position (-1 to 1)
+        float cursorX = (2.0f * mouseX) / windowWidth_ - 1.0f;
+        float cursorY = 1.0f - (2.0f * mouseY) / windowHeight_;
+
+        // Get point under cursor before zoom
+        glm::vec3 camPos = camera_.getPosition();
+        glm::vec3 rayDir = getRay(mouseX, mouseY);
+
+        glm::vec3 hitPoint;
+        bool hasTarget = intersectSphere(camPos, rayDir, 6371.0f, hitPoint);
+
+        float targetLon = 0.0f, targetLat = 0.0f;
+        if (hasTarget) {
+            // Convert hit point to lat/lon
+            glm::vec3 normalized = glm::normalize(hitPoint);
+            targetLon = atan2(normalized.x, normalized.z);
+            targetLat = asin(glm::clamp(normalized.y, -1.0f, 1.0f));
+        }
+
+        // Store camera state before zoom
+        float oldLon = camera_.getLongitude();
+        float oldLat = camera_.getLatitude();
+
         // Pre-calculated distances for 1:1 pixel mapping at 1080p, 45° FOV
         // Formula: distance = (earthCircumference / 2^zoom / 256) * screenHeight / (2 * tan(fov/2)) + earthRadius
         // Earth circumference = 40,075 km, radius = 6,371 km
@@ -212,6 +240,24 @@ public:
         // Set exact distance for this zoom level
         float targetDistance = zoomDistances[currentTargetZoom_ - 1];
         camera_.setDistance(targetDistance);
+
+        // Adjust camera rotation to keep target point under cursor
+        if (hasTarget) {
+            // Calculate the field of view angle for the cursor position
+            float fov = glm::radians(45.0f);
+            float aspect = static_cast<float>(windowWidth_) / windowHeight_;
+
+            // Convert cursor position to angular offsets
+            float cursorAngleX = cursorX * glm::tan(fov * 0.5f) * aspect;
+            float cursorAngleY = cursorY * glm::tan(fov * 0.5f);
+
+            // New camera position: adjust from target based on cursor offset
+            // Using same sign convention as drag (which works correctly)
+            float newLon = targetLon + cursorAngleX;
+            float newLat = targetLat + cursorAngleY;
+
+            camera_.setRotation(newLon, newLat);
+        }
 
         if (logger_) {
             logger_->info("Zoom level: " + std::to_string(currentTargetZoom_) +
